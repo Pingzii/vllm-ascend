@@ -12,7 +12,10 @@
 
 set -euo pipefail
 
-MODEL_PATH="/mnt/weight/DeepSeek-V4-Flash-DSpark-w4a8"
+# FP8 (official checkpoint). Its config.json declares quant_method=fp8, which is
+# auto-detected, so pass no --quantization here: "ascend" would select the
+# ModelSlim W4A8 route, which cannot run on Ascend 950.
+MODEL_PATH="/home/s00988495_dspark/DeepSeek-V4-Flash-DSpark"
 SERVED_MODEL_NAME="deepseek-v4"
 
 DEVICES="0,1,2,3"          # DP4 用 4 张卡，另外 4 张空着
