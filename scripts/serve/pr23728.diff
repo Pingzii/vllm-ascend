@@ -1,0 +1,125 @@
+diff --git a/tests/ut/ops/test_moe_utils.py b/tests/ut/ops/test_moe_utils.py
+index 4d772a1e9..2d362cd70 100644
+--- a/tests/ut/ops/test_moe_utils.py
++++ b/tests/ut/ops/test_moe_utils.py
+@@ -7,6 +7,7 @@ import torch
+ import torch_npu  # noqa: F401 -- registers torch.npu used by the module under test
+ from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+ 
++from vllm_ascend.device.hardware_profile import HardwareCapability
+ from vllm_ascend.ops.fused_moe.moe_utils import (
+     _custom_gmm_swiglu_enabled,
+     _get_cann_mega_moe_quant_settings,
+@@ -105,19 +106,61 @@ class TestMegaMoeLoading(unittest.TestCase):
+ 
+ 
+ class TestMegaMoeQuantSettings(unittest.TestCase):
++    @staticmethod
++    def _profile(*, mxfp_only: bool):
++        profile = MagicMock()
++        profile.supports.side_effect = lambda capability: (
++            mxfp_only and capability is HardwareCapability.CANN_MEGAMOE_MXFP
++        )
++        return profile
++
+     def test_mxfp8_uses_e4m3_dispatch_and_weights(self):
+         self.assertEqual(_get_cann_mega_moe_quant_settings(QuantType.W8A8MXFP), (4, 24, 24))
+ 
+     def test_preserves_other_megamoe_quant_layouts(self):
+-        for quant_type, expected in (
+-            (QuantType.W8A8, (2, 258, 258)),
+-            (QuantType.W4A8, (2, 258, 285)),
+-            (QuantType.NONE, (0, None, None)),
+-            (QuantType.W4A8MXFP, (4, 24, 296)),
+-            (QuantType.W4A4MXFP, (4, 296, 296)),
++        # A2/A3 profile: the INT8 dispatch modes stay available.
++        with patch(
++            "vllm_ascend.ops.fused_moe.moe_utils.get_current_hardware_profile",
++            return_value=self._profile(mxfp_only=False),
++        ):
++            for quant_type, expected in (
++                (QuantType.W8A8, (2, 258, 258)),
++                (QuantType.W4A8, (2, 258, 285)),
++                (QuantType.NONE, (0, None, None)),
++                (QuantType.W4A8MXFP, (4, 24, 296)),
++                (QuantType.W4A4MXFP, (4, 296, 296)),
++            ):
++                with self.subTest(quant_type=quant_type):
++                    self.assertEqual(_get_cann_mega_moe_quant_settings(quant_type), expected)
++
++    def test_int_dispatch_is_rejected_on_an_mxfp_only_platform(self):
++        # Ascend 950 MegaMoe accepts dispatch_quant_mode 0 or 4 only, so the
++        # INT8 modes must fail here instead of inside the operator.
++        with patch(
++            "vllm_ascend.ops.fused_moe.moe_utils.get_current_hardware_profile",
++            return_value=self._profile(mxfp_only=True),
++        ):
++            for quant_type in (QuantType.W8A8, QuantType.W4A8):
++                with self.subTest(quant_type=quant_type):
++                    with self.assertRaisesRegex(RuntimeError, "MXFP-only") as raised:
++                        _get_cann_mega_moe_quant_settings(quant_type)
++                    self.assertIn("deepseek_v4_fp8", str(raised.exception))
++
++    def test_mxfp_dispatch_stays_available_on_an_mxfp_only_platform(self):
++        with patch(
++            "vllm_ascend.ops.fused_moe.moe_utils.get_current_hardware_profile",
++            return_value=self._profile(mxfp_only=True),
+         ):
+-            with self.subTest(quant_type=quant_type):
+-                self.assertEqual(_get_cann_mega_moe_quant_settings(quant_type), expected)
++            for quant_type, expected in (
++                (QuantType.W8A8MXFP, (4, 24, 24)),
++                (QuantType.W4A8MXFP, (4, 24, 296)),
++                (QuantType.W4A4MXFP, (4, 296, 296)),
++                # mode 0 (pre-quantized passthrough) is one of the two modes the
++                # MXFP-only operator accepts, so the unquantized path is kept.
++                (QuantType.NONE, (0, None, None)),
++            ):
++                with self.subTest(quant_type=quant_type):
++                    self.assertEqual(_get_cann_mega_moe_quant_settings(quant_type), expected)
+ 
+ 
+ class TestMegaMoeActivationKwargs(unittest.TestCase):
+diff --git a/vllm_ascend/ops/fused_moe/moe_utils.py b/vllm_ascend/ops/fused_moe/moe_utils.py
+index 394244a60..1510ad6af 100644
+--- a/vllm_ascend/ops/fused_moe/moe_utils.py
++++ b/vllm_ascend/ops/fused_moe/moe_utils.py
+@@ -31,6 +31,7 @@ from torch.nn.functional import pad
+ from vllm.config import get_current_vllm_config_or_none
+ from vllm.logger import logger
+ 
++from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+ from vllm_ascend.quantization.quant_type import QuantType
+ from vllm_ascend.utils import enable_custom_op
+ 
+@@ -59,6 +60,12 @@ _QUANT_SETTING_MAP: dict[QuantType, tuple[int, int | None, int | None]] = {
+     QuantType.W4A4MXFP: (_CANN_MEGA_MOE_QUANT_MODE_MXFP, _CANN_ACL_FLOAT4_E2M1, _CANN_ACL_FLOAT4_E2M1),
+ }
+ 
++# Quant types dispatched as INT8. The CANN MegaMoe operator of an MXFP-only
++# platform (CANN_MEGAMOE_MXFP, i.e. Ascend 950) accepts dispatch_quant_mode 0 or
++# 4 only, so these combinations are documented as A2/A3-only and have to be
++# rejected where the settings are chosen, not left to the operator.
++_MEGAMOE_INT_DISPATCH_QUANT_TYPES = frozenset({QuantType.W8A8, QuantType.W4A8})
++
+ 
+ def async_all_to_all(input_, output_split_sizes, input_split_sizes, group, event=None):
+     if output_split_sizes is None:
+@@ -307,6 +314,17 @@ def _get_cann_mega_moe_quant_settings(quant_type: QuantType) -> tuple[int, int |
+             f"Unsupported quant type: {quant_type}."
+         )
+ 
++    if quant_type in _MEGAMOE_INT_DISPATCH_QUANT_TYPES and get_current_hardware_profile().supports(
++        HardwareCapability.CANN_MEGAMOE_MXFP
++    ):
++        raise RuntimeError(
++            f"CANN MegaMoe on this platform is MXFP-only, and {quant_type.name} dispatches as INT8 "
++            "(dispatch_quant_mode=2), which the operator rejects. INT W8A8/W4A8 MegaMoe is supported "
++            "on A2/A3 only; on Ascend 950 requantize the weights to an MXFP scheme this model "
++            "supports. For DeepSeek V4 that is the official MXFP checkpoint with "
++            "--quantization deepseek_v4_fp8."
++        )
++
+     mega_moe_quant_settings = _QUANT_SETTING_MAP[quant_type]
+     dispatch_quant_mode, dispatch_quant_out_dtype, weight_type = mega_moe_quant_settings
+     logger.debug(
