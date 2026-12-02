@@ -1,5 +1,5 @@
 diff --git a/tests/ut/quantization/methods/w4a8/test_w4a8.py b/tests/ut/quantization/methods/w4a8/test_w4a8.py
-index ce3e0f6ad..0d1850274 100644
+index ce3e0f6ad..0a413f8e9 100644
 --- a/tests/ut/quantization/methods/w4a8/test_w4a8.py
 +++ b/tests/ut/quantization/methods/w4a8/test_w4a8.py
 @@ -6,7 +6,6 @@ import regex as re
@@ -10,6 +10,24 @@ index ce3e0f6ad..0d1850274 100644
  from vllm_ascend.quantization.methods.base import PreparedLinearInput
  from vllm_ascend.quantization.methods.w4a8.w4a8 import (
      AscendW4A8DynamicFusedMoEMethod,
+@@ -199,7 +198,7 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
+     @patch("vllm_ascend.quantization.methods.w4a8.w4a8.maybe_trans_nz")
+     @patch("torch.Tensor.npu", new=lambda self: self, create=True)
+     def test_process_weights_after_loading(self, mock_maybe_trans_nz, mock_get_ascend_config):
+-        mock_maybe_trans_nz.side_effect = identity
++        mock_maybe_trans_nz.side_effect = lambda weight, *args, **kwargs: weight.clone()
+         mock_get_ascend_config.return_value.enable_fused_mc2 = 0
+         layer = self.build_layer()
+         self.quant_method.process_weights_after_loading(layer)
+@@ -224,7 +223,7 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
+     @patch("vllm_ascend.quantization.methods.w4a8.w4a8.maybe_trans_nz")
+     @patch("torch.Tensor.npu", new=lambda self: self, create=True)
+     def test_process_weights_after_loading_compressed_tensors(self, mock_maybe_trans_nz, mock_get_ascend_config):
+-        mock_maybe_trans_nz.side_effect = identity
++        mock_maybe_trans_nz.side_effect = lambda weight, *args, **kwargs: weight.clone()
+         mock_get_ascend_config.return_value.enable_fused_mc2 = 0
+         self.quant_method.quant_method = COMPRESSED_TENSORS_METHOD
+         layer = self.build_layer_compressed_tensors()
 @@ -310,6 +309,43 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
          self.assertEqual(mock_comm.fused_experts.call_args.kwargs["fused_experts_input"], mock_fused_input)
          self.assertTrue(torch.equal(output, expected_output))
