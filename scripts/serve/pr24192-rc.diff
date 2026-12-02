@@ -77,7 +77,7 @@ index 42159c524..15d058404 100644
 +        self.assertEqual(len(layer.w13_weight_list), self.num_experts)
 +        self.assertEqual(len(layer.w2_weight_list), self.num_experts)
 diff --git a/vllm_ascend/quantization/methods/w4a8/w4a8.py b/vllm_ascend/quantization/methods/w4a8/w4a8.py
-index de36d6265..12179b89e 100644
+index de36d6265..342c2358c 100644
 --- a/vllm_ascend/quantization/methods/w4a8/w4a8.py
 +++ b/vllm_ascend/quantization/methods/w4a8/w4a8.py
 @@ -310,8 +310,9 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
@@ -98,7 +98,7 @@ index de36d6265..12179b89e 100644
                  tensor = getattr(layer, tensor_name)
 -                expert_list = [expert.clone() for expert in tensor.data.unbind(dim=0)]
 +                if tensor_name in ("w13_weight", "w2_weight"):
-+                    expert_list = [maybe_trans_nz(expert.clone()) for expert in tensor.data.unbind(dim=0)]
++                    expert_list = [maybe_trans_nz(expert) for expert in tensor.data.unbind(dim=0)]
 +                else:
 +                    expert_list = [expert.clone() for expert in tensor.data.unbind(dim=0)]
                  if tensor_name in ("w13_scale_bias", "w2_scale_bias") and use_mega_moe:
@@ -109,10 +109,10 @@ index de36d6265..12179b89e 100644
 -            layer.cann_mega_moe_w13_weight_list = [weight.clone() for weight in layer.w13_weight.data.unbind(dim=0)]
 -            layer.cann_mega_moe_w2_weight_list = [weight.clone() for weight in layer.w2_weight.data.unbind(dim=0)]
 +            layer.cann_mega_moe_w13_weight_list = [
-+                maybe_trans_nz(weight.clone()) for weight in layer.w13_weight.data.unbind(dim=0)
++                maybe_trans_nz(weight) for weight in layer.w13_weight.data.unbind(dim=0)
 +            ]
 +            layer.cann_mega_moe_w2_weight_list = [
-+                maybe_trans_nz(weight.clone()) for weight in layer.w2_weight.data.unbind(dim=0)
++                maybe_trans_nz(weight) for weight in layer.w2_weight.data.unbind(dim=0)
 +            ]
  
              layer.cann_mega_moe_w13_weight_scale_list = [
@@ -127,7 +127,7 @@ index de36d6265..12179b89e 100644
              layer.w2_weight.data = self._pack_to_int32(layer.w2_weight.data)
  
 diff --git a/vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py b/vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py
-index 7ed957c05..d7d510709 100644
+index 7ed957c05..bfe6ba94c 100644
 --- a/vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py
 +++ b/vllm_ascend/quantization/methods/w8a8/w8a8_dynamic.py
 @@ -281,7 +281,11 @@ class AscendW8A8DynamicFusedMoEMethod(AscendMoEScheme):
@@ -151,11 +151,11 @@ index 7ed957c05..d7d510709 100644
 -            layer.w2_weight_list = [weight.clone() for weight in layer.w2_weight.data.unbind(dim=0)]
 +            if nz_weights:
 +                layer.w13_weight_list = [
-+                    torch_npu.npu_format_cast(weight.clone(), ACL_FORMAT_FRACTAL_NZ)
++                    torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
 +                    for weight in layer.w13_weight.data.unbind(dim=0)
 +                ]
 +                layer.w2_weight_list = [
-+                    torch_npu.npu_format_cast(weight.clone(), ACL_FORMAT_FRACTAL_NZ)
++                    torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
 +                    for weight in layer.w2_weight.data.unbind(dim=0)
 +                ]
 +            else:
