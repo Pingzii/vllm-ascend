@@ -1,3 +1,17 @@
+diff --git a/tests/ut/conftest.py b/tests/ut/conftest.py
+index fa4743d3d..ac59614af 100644
+--- a/tests/ut/conftest.py
++++ b/tests/ut/conftest.py
+@@ -51,7 +51,8 @@ if not _npu_available:
+     torch_npu.__path__ = []
+     torch_npu.npu = MagicMock()  # type: ignore[attr-defined]
+     torch_npu.npu_fusion_attention = MagicMock()  # type: ignore[attr-defined]
+-    torch_npu.npu_format_cast = MagicMock(side_effect=lambda weight, fmt, **kwargs: weight)  # type: ignore[attr-defined]
++    # A real format cast materialises a new buffer; the mock must copy as well.
++    torch_npu.npu_format_cast = MagicMock(side_effect=lambda weight, fmt, **kwargs: weight.clone())  # type: ignore[attr-defined]
+     torch_npu._C = MagicMock()  # type: ignore[attr-defined]
+     torch_npu._C._NPUTaskGroupHandle = MagicMock
+     # Note: Assign missing attributes with values from real scenarios
 diff --git a/tests/ut/quantization/methods/w4a8/test_w4a8.py b/tests/ut/quantization/methods/w4a8/test_w4a8.py
 index ce3e0f6ad..797483af0 100644
 --- a/tests/ut/quantization/methods/w4a8/test_w4a8.py
