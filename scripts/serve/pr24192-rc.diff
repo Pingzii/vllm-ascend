@@ -1,22 +1,16 @@
-diff --git a/tests/ut/conftest.py b/tests/ut/conftest.py
-index fa4743d3d..ac59614af 100644
---- a/tests/ut/conftest.py
-+++ b/tests/ut/conftest.py
-@@ -51,7 +51,8 @@ if not _npu_available:
-     torch_npu.__path__ = []
-     torch_npu.npu = MagicMock()  # type: ignore[attr-defined]
-     torch_npu.npu_fusion_attention = MagicMock()  # type: ignore[attr-defined]
--    torch_npu.npu_format_cast = MagicMock(side_effect=lambda weight, fmt, **kwargs: weight)  # type: ignore[attr-defined]
-+    # A real format cast materialises a new buffer; the mock must copy as well.
-+    torch_npu.npu_format_cast = MagicMock(side_effect=lambda weight, fmt, **kwargs: weight.clone())  # type: ignore[attr-defined]
-     torch_npu._C = MagicMock()  # type: ignore[attr-defined]
-     torch_npu._C._NPUTaskGroupHandle = MagicMock
-     # Note: Assign missing attributes with values from real scenarios
 diff --git a/tests/ut/quantization/methods/w4a8/test_w4a8.py b/tests/ut/quantization/methods/w4a8/test_w4a8.py
-index ce3e0f6ad..797483af0 100644
+index ce3e0f6ad..0d1850274 100644
 --- a/tests/ut/quantization/methods/w4a8/test_w4a8.py
 +++ b/tests/ut/quantization/methods/w4a8/test_w4a8.py
-@@ -310,6 +310,43 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
+@@ -6,7 +6,6 @@ import regex as re
+ import torch
+ 
+ from tests.ut.base import TestBase
+-from tests.ut.quantization.conftest_quantization import identity
+ from vllm_ascend.quantization.methods.base import PreparedLinearInput
+ from vllm_ascend.quantization.methods.w4a8.w4a8 import (
+     AscendW4A8DynamicFusedMoEMethod,
+@@ -310,6 +309,43 @@ class TestAscendW4A8DynamicFusedMoEMethod(TestBase):
          self.assertEqual(mock_comm.fused_experts.call_args.kwargs["fused_experts_input"], mock_fused_input)
          self.assertTrue(torch.equal(output, expected_output))
  
@@ -29,7 +23,7 @@ index ce3e0f6ad..797483af0 100644
 +        # The whole-tensor NZ cast used to run before the per-expert lists were built,
 +        # so every element came from clone()ing an internal-format tensor, which
 +        # Ascend 950 rejects ("clone do not support internal format").
-+        mock_format_cast.side_effect = identity
++        mock_format_cast.side_effect = lambda weight, *args, **kwargs: weight.clone()
 +        self.quant_method.use_expert_weight_list = False
 +        layer = self.build_layer()
 +        self.quant_method.process_weights_after_loading(layer)
@@ -46,7 +40,7 @@ index ce3e0f6ad..797483af0 100644
 +    @patch("vllm_ascend.quantization.methods.w4a8.w4a8.torch_npu.npu_format_cast")
 +    @patch("torch.Tensor.npu", new=lambda self: self, create=True)
 +    def test_expert_weight_lists_are_cast_per_expert(self, mock_format_cast):
-+        mock_format_cast.side_effect = identity
++        mock_format_cast.side_effect = lambda weight, *args, **kwargs: weight.clone()
 +        self.quant_method.use_expert_weight_list = True
 +        layer = self.build_layer()
 +        self.quant_method.process_weights_after_loading(layer)
